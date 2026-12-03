@@ -10,16 +10,24 @@
 
 ## 下载与安装
 
-1. 在系统桌面的「应用信息」中核对版本。v0.1.0 适配 `RELEASE-8.01.03.311-261102-11302004-R`（versionCode `801030311`）。真机验证环境为 Xiaomi 17 Pro Max、澎湃 OS 4.0.8.0、Android 17 和 LSPosed 2.2.2（7954）。
-2. 下载并安装 `HyperOS-Drawer-Initials-v0.1.0.apk`。此版本沿用真机测试的 debug 签名。[下载 APK](https://github.com/sw1313/HyperOS-Drawer-Initials/releases/download/v0.1.0/HyperOS-Drawer-Initials-v0.1.0.apk) · [版本记录与校验值](https://github.com/sw1313/HyperOS-Drawer-Initials/releases)
-3. 在支持 HYOS 原生模块的 LSPosed 中启用「抽屉简拼搜索」，确认作用域为「系统桌面」`com.miui.home`，然后重新启动桌面。
-4. 打开桌面的应用抽屉，在「搜索本地应用」中输入首字母。停用时在 LSPosed 中关闭本模块并重新启动桌面即可。
+1. 下载并安装 v0.2.0 的 APK。它与 v0.1.0 使用相同的 debug 签名，支持覆盖升级。[下载 APK](https://github.com/sw1313/HyperOS-Drawer-Initials/releases/download/v0.2.0/HyperOS-Drawer-Initials-v0.2.0.apk) · [版本记录与校验值](https://github.com/sw1313/HyperOS-Drawer-Initials/releases)
+2. 在支持 HYOS 原生模块的 LSPosed 中启用「抽屉简拼搜索」，确认作用域为「系统桌面」`com.miui.home`，然后重新启动桌面。
+3. 打开桌面的应用抽屉，在「搜索本地应用」中输入首字母。停用时在 LSPosed 中关闭本模块并重新启动桌面即可。
+
+## 已验证的桌面版本
+
+v0.2.0 在启动时自动识别抽屉搜索实现。其他构建只要采用相同的搜索逻辑和数据布局，也可以启用。
+
+| 小米系统桌面 | v0.2.0 验证情况 |
+| --- | --- |
+| `8.01.03.311`（`801030311`） | APK 离线回放及真机验证。Xiaomi 17 Pro Max、澎湃 OS 4.0.8.0、Android 17、LSPosed 2.2.2（7954），通过上表三组搜索。 |
+| `8.01.02.9248`（`801029248`） | ROM 原版 APK 离线验证，定位到抽屉入口并通过 16 组搜索回放和 5 项兼容检查。此版本尚待真机交互验证。 |
 
 ## 实现与适配范围
 
 入口位于 Flutter AOT 的 `AllAppsSearchGetXController.getTitleMatchResult`。模块在原生搜索完成后重新遍历同一次查询使用的抽屉列表，按原应用对象去重，复用宿主的结果追加、扩容和 GC 写屏障。它优先使用与标题逐字对应的桌面拼音数据，缺失时使用 Unicode 17.0 的普通话读音。多音字回退时采用字典的首选读音。
 
-模块核对 `libapp.so` 的 GNU Build ID 和完整搜索函数的指令校验值。桌面更新后如果任一项变化，模块跳过加载。框架加载日志的标签为 `DrawerInitials`。
+模块在 `libapp.so` 中识别抽屉搜索函数、获取抽屉列表的调用和拼音匹配使用的字符串布局。函数整体移动、直接调用地址或部分常量表位置变化均可通过识别。只有一个入口满足全部检查时才启用，避免把相似的笔记本搜索入口识别成抽屉。遇到未知布局会跳过加载，桌面继续使用原有搜索。框架加载日志的标签为 `DrawerInitials`。
 
 原生模块入口和 Dart 托管栈处理参考了已有的 HyperOS 4 桌面项目。[MyInjector 的 HYOS 适配说明](https://github.com/5ec1cff/MyInjector/blob/master/docs/miuihome-hyos.md) · [HyperOS4SmallWindowInputFilter 的模块结构](https://github.com/zilewang7/HyperOS4SmallWindowInputFilter)
 

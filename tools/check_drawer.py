@@ -1,6 +1,7 @@
 """Replay the built arm64 module and the target launcher's append loop. Needs lief and unicorn."""
 from pathlib import Path
 import hashlib
+import lzma
 import struct
 import sys
 import zipfile
@@ -18,13 +19,16 @@ with zipfile.ZipFile(ROOT / "app/build/outputs/apk/debug/app-debug.apk") as apk:
     packaged = lief.parse(apk.read("lib/arm64-v8a/libdrawer_initials.so"))
 assert bytes(elf.get_section(".text").content) == bytes(packaged.get_section(".text").content)
 assert bytes(elf.get_section(".rodata").content) == bytes(packaged.get_section(".rodata").content)
-digest = 2166136261
-for byte in host[0xf79a18:0xf79a18 + 644]:
-    digest = ((digest ^ byte) * 16777619) & 0xffffffff
-assert digest == 0xb7006334
+# Use the OEM's symbol table as an independent oracle for the resolver.
+host_elf = lief.parse(host)
+debug = lief.parse(lzma.decompress(bytes(host_elf.get_section(".gnu_debugdata").content)))
+methods = {sym.name: sym.value for sym in debug.symbols if sym.value}
+controller = methods["AllAppsSearchGetXController.getTitleMatchResult"]
+laptop = methods["LaptopSearchController.getTitleMatchResult"]
 symbols = {s.name: s.value for s in elf.symbols}
 BASE, HEAP, STACK = 0x20000000, 0x100000000, 0x40000000
-FINISH, APPEND, GROW = 0xf79c68, 0xf79bc4, 0x8d8104
+FINISH, APPEND = controller + 0x250, controller + 0x1ac
+GROW = methods["List._growToNextCapacity"]
 STOP = STACK + 0xf000
 MIDDLE = STACK + 0x8000
 
@@ -39,8 +43,10 @@ class Replay:
         for rel in elf.relocations:
             if rel.type == lief.ELF.Relocation.TYPE.AARCH64_RELATIVE:
                 self.qword(BASE + rel.address, BASE + rel.addend)
-        self.cpu.mem_map(FINISH & ~0xfff, 0x1000)
-        self.cpu.mem_write(FINISH & ~0xfff, host[FINISH & ~0xfff:(FINISH & ~0xfff) + 4096])
+        page = controller & ~0xfff
+        length = ((controller + 644 + 4095) & ~4095) - page
+        self.cpu.mem_map(page, length)
+        self.cpu.mem_write(page, bytes(host_elf.get_content_from_virtual_address(page, length)))
         self.cpu.mem_map(GROW & ~0xfff, 0x1000)
         self.cpu.mem_map(HEAP, 0x40000)
         self.cpu.mem_map(STACK, 0x10000)
@@ -150,10 +156,11 @@ def check_image_gate():
     cpu = sim.cpu
     host_base = 0x50000000
     cpu.mem_map(host_base, 0x1000)
-    host_page = FINISH & ~0xfff
-    cpu.mem_map(host_base + host_page, 0x1000)
-    cpu.mem_write(host_base, host[:4096])  # ELF header, program headers and GNU build ID
-    cpu.mem_write(host_base + host_page, host[host_page:host_page + 4096])
+    cpu.mem_write(host_base, host[:4096])
+    for seg in host_elf.segments:
+        if seg.type == lief.ELF.Segment.TYPE.LOAD and seg.flags & lief.ELF.Segment.FLAGS.X:
+            cpu.mem_map(host_base + seg.virtual_address, (seg.virtual_size + 4095) & ~4095)
+            cpu.mem_write(host_base + seg.virtual_address, bytes(seg.content))
     name, info, image = STACK + 0x100, STACK + 0x200, STACK + 0x300
     cpu.mem_write(name, b"/fixture/libapp.so\0")
     phoff = struct.unpack_from("<Q", host, 32)[0]
@@ -183,22 +190,35 @@ def check_image_gate():
             sim.qword(BASE + rel.address, target)
             cpu.hook_add(UC_HOOK_CODE, libc_call, rel.symbol.name, begin=target, end=target)
 
-    def check(expected):
-        cpu.mem_write(image, bytes(16))
+    def check(expected_count):
+        cpu.mem_write(image, bytes(32))
         for key, val in {"X0": info, "X1": 64, "X2": image, "SP": MIDDLE, "LR": STOP}.items():
             cpu.reg_write(getattr(reg, "UC_ARM64_REG_" + key), val)
-        cpu.emu_start(BASE + symbols["find_controller"], STOP, count=50000)
+        cpu.emu_start(BASE + symbols["find_controller"], STOP, count=100000000)
         assert cpu.reg_read(reg.UC_ARM64_REG_PC) == STOP
-        assert struct.unpack("<Q", cpu.mem_read(image, 8))[0] == expected
+        append, finish, count = struct.unpack("<QQI", cpu.mem_read(image, 20))
+        assert count == expected_count, (count, expected_count)
+        assert (append, finish) == ((host_base + APPEND, host_base + FINISH) if count == 1 else (0, 0))
 
-    check(host_base)
-    offset = host[:4096].index(bytes.fromhex("4f1bdaed3175e7aefb2dd5edbb96c62c"))
-    cpu.mem_write(host_base + offset, b"\0")
-    check(0)
-    cpu.mem_write(host_base + offset, host[offset:offset + 1])
-    cpu.mem_write(host_base + APPEND, b"\0")
-    check(0)
+    def change_getter(owner, target):
+        pc = owner + 0x6c
+        cpu.mem_write(host_base + pc, struct.pack("<I", 0x94000000 | (((target - pc) // 4) & 0x3ffffff)))
+
+    check(1)
+    note = next(n for n in host_elf.notes if n.type == lief.ELF.Note.TYPE.GNU_BUILD_ID)
+    offset = host[:4096].index(bytes(note.description))
+    cpu.mem_write(host_base + offset, bytes([host[offset] ^ 0xff]))
+    check(1)  # A different ELF build ID is permitted.
+    change_getter(laptop, methods["AllAppsDataRepository.getDrawerItems"])
+    check(2)  # Two viable controllers must disable integration.
+    change_getter(laptop, methods["AllAppsDataRepository.getAppList"])
+    change_getter(controller, methods["AllAppsDataRepository.getAppList"])
+    check(0)  # The laptop app list cannot stand in for drawer items.
+    change_getter(controller, methods["AllAppsDataRepository.getDrawerItems"])
+    addr = host_base + APPEND
+    cpu.mem_write(addr, bytes([cpu.mem_read(addr, 1)[0] ^ 1]))
+    check(0)  # Changed register in managed append path.
 
 
 check_image_gate()
-print(f"{len(cases)} drawer replay cases and 3 image checks passed. Host libapp.so SHA-256 {hashlib.sha256(host).hexdigest()}")
+print(f"{len(cases)} drawer replay cases and 5 image checks passed. Host libapp.so SHA-256 {hashlib.sha256(host).hexdigest()}")

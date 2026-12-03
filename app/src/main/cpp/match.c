@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Object layout of com.miui.home 801030311, checked against its Dart AOT code.
+// The drawer resolver checks the list, item and string layouts before activation.
 // All references are borrowed on the Dart thread. This leaf never enters the VM.
 typedef uintptr_t Ref;
 typedef struct { Ref data; size_t count; } List;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 project(drawer_initials LANGUAGES C ASM)
-add_library(drawer_initials SHARED loader.c match.c drawer.S)
+add_library(drawer_initials SHARED loader.c drawer_layout.c match.c drawer.S)
 target_include_directories(drawer_initials PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_property(SOURCE drawer.S APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/initials.bin")
 target_compile_options(drawer_initials PRIVATE -O2 -fvisibility=hidden -Wall -Wextra -Werror)

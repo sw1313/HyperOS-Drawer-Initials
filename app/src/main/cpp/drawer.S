@@ -1,4 +1,4 @@
-// Entry is the return block of the drawer controller on build 801030311.
+// Entry is the verified return block of the drawer controller.
 // Existing results, heap base and the lowercased query are still in its frame.
 // The scalar-only leaf preserves x19..x29 and all vector registers. Save x15
 // separately because Dart uses it for its managed stack, unlike the C ABI.
