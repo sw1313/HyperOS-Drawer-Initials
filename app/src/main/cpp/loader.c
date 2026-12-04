@@ -2,6 +2,7 @@
 #include "drawer_layout.h"
 #include <android/log.h>
 #include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <link.h>
 #include <pthread.h>
@@ -9,6 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 // Public native_init ABI used by HYOS-capable LSPosed builds.
@@ -63,9 +65,17 @@ static void *install_for_launcher(void *unused) {
                 return NULL;
             }
             drawer_append = image.drawer.append;
+            // HYOS may discard private changes to file-backed pages when the
+            // launcher goes into the background. Pin only the return block.
+            void *entry = (void *)image.drawer.finish;
+            const size_t return_block_size = 5 * sizeof(uint32_t);
+            bool pinned = mlock(entry, return_block_size) == 0;
+            if (!pinned)
+                __android_log_print(ANDROID_LOG_WARN, "DrawerInitials", "Cannot pin drawer return block: %s", strerror(errno));
             void *original = NULL;
-            int result = api->hook((void *)image.drawer.finish, (void *)drawer_results_ready, &original);
-            __android_log_print(ANDROID_LOG_INFO, "DrawerInitials", "Verified drawer search layout, hook result=%d", result);
+            int result = api->hook(entry, (void *)drawer_results_ready, &original);
+            if (result != 0 && pinned) munlock(entry, return_block_size);
+            __android_log_print(ANDROID_LOG_INFO, "DrawerInitials", "Verified drawer layout, hook result=%d, pinned=%d", result, pinned && result == 0);
             return NULL;
         }
         usleep(100000);
